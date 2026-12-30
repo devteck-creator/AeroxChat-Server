@@ -76,7 +76,7 @@ docker compose exec tor cat /var/lib/tor/aerox/hostname
 
 ## Bekannte Grenzen
 
-- Schlüssel kann sich jeder beliebig viele erzeugen. Ein einzelner Anschluss kann große Medien anderer nicht mehr aufhalten. Mit mehreren Anschlüssen geht es weiterhin, und über Tor reicht einer, um große Medien anderer über Tor aufzuhalten. Die App versucht es dann später erneut. Für kleine Nachrichten bleibt Platz frei. Ihn für Empfänger zu füllen, die gerade nicht verbunden sind, braucht Tausende Anfragen.
+- Schlüssel kann sich jeder beliebig viele erzeugen. Große Medien lassen sich deshalb mit wenigen großen Nachrichten an erfundene Empfänger aufhalten, bis diese abgelaufen sind (höchstens 7 Tage) oder der Server neu startet. `AEROX_INFLIGHT_ADDRESS_BYTES` begrenzt nur laufende Uploads, nicht was danach wartet. Alles über Tor zählt dabei als ein Anschluss, dort kann also schon einer mit laufenden Uploads große Medien anderer aufhalten. Die App versucht es dann später erneut. Für kleine Nachrichten bleibt Platz frei. Ihn für Empfänger zu füllen, die gerade nicht verbunden sind, braucht Tausende Anfragen.
 - Gegen reine Masse (DDoS) schützt der Server nicht selbst.
 - Der Code wurde bisher nicht von unabhängiger Stelle geprüft.
 
