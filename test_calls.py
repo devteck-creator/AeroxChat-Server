@@ -193,3 +193,16 @@ def test_address():
     assert calls.client_address({"x-forwarded-for": "2001:db8:1:2:3::4"}) == "2001:db8:1:2::/64"
     assert calls.client_address({}) is None
     assert calls.client_address({"x-forwarded-for": "unsinn"}) is None
+
+
+def test_nothing_from_the_onion_service_is_believed(client, monkeypatch):
+    """Ueber Tor steht kein Caddy davor: Host und X-Forwarded-For sind frei erfunden."""
+    def scope(peer, forwarded):
+        return {"client": (peer, 1), "headers": [(b"x-forwarded-for", forwarded)]}
+    assert calls.caller(scope("10.231.77.3", b"1.2.3.4")) == calls.ONION
+    assert calls.caller(scope("172.18.0.1", b"9.9.9.9, 1.2.3.4")) == "1.2.3.4"
+    assert calls.caller({"client": None, "headers": []}) is None
+    monkeypatch.setattr(calls, "ONION_PEER", "testclient")
+    with pytest.raises(WebSocketDisconnect):
+        with client.websocket_connect(URL, headers={"host": "trivor.devteck.de", "x-forwarded-for": "1.2.3.4"}):
+            pass

@@ -5,6 +5,7 @@ Alle Werte lassen sich per Umgebungsvariable aendern (docker-compose.yml, Abschn
 import asyncio
 import os
 import time
+from collections import Counter
 from dataclasses import dataclass
 from typing import Dict, List, Optional
 
@@ -35,6 +36,8 @@ class Limits:
     queue_total_messages: int = 100_000
     # Uploads, die gerade laufen, alle zusammen. Nur was ueber max_small_bytes hinausgeht, zaehlt.
     inflight_bytes: int = 256 * MB
+    # Davon hoechstens so viel von einem Anschluss. Alles ueber Tor zaehlt zusammen als einer. Muss ueber max_message_bytes liegen.
+    inflight_address_bytes: int = 96 * MB
     # So lange bleibt eine nicht abgeholte Nachricht im RAM.
     queue_ttl_seconds: int = 7 * 24 * 3600
     # Text, den ein Client ueber den WebSocket schicken darf (die App sendet dort nichts).
@@ -51,6 +54,7 @@ class Limits:
             queue_total_bytes=_env_int("AEROX_QUEUE_TOTAL_BYTES", d.queue_total_bytes),
             queue_total_messages=_env_int("AEROX_QUEUE_TOTAL_MESSAGES", d.queue_total_messages),
             inflight_bytes=_env_int("AEROX_INFLIGHT_BYTES", d.inflight_bytes),
+            inflight_address_bytes=_env_int("AEROX_INFLIGHT_ADDRESS_BYTES", d.inflight_address_bytes),
             queue_ttl_seconds=_env_int("AEROX_QUEUE_TTL_SECONDS", d.queue_ttl_seconds),
             ws_max_text=_env_int("AEROX_WS_MAX_TEXT", d.ws_max_text),
         )
@@ -148,19 +152,21 @@ UPLOAD_MAX_SECONDS = 30 * 60.0
 
 class BodyLimitMiddleware:
     """Lehnt zu grosse Request-Bodies ab, bevor sie komplett im RAM liegen (Content-Length und gezaehlte Bytes), und begrenzt,
-    was alle laufenden Uploads zusammen belegen. Kleine Anfragen sind davon nie betroffen."""
+    was alle laufenden Uploads zusammen belegen und die eines Anschlusses. Kleine Anfragen sind davon nie betroffen."""
 
-    def __init__(self, app, limit_for, limits_now):
+    def __init__(self, app, limit_for, limits_now, address_of=lambda scope: None):
         self.app = app
         self.limit_for = limit_for
         self.limits_now = limits_now
+        self.address_of = address_of
         self.inflight = 0
+        self.per_address: Counter = Counter()
 
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
-        limit, limits = self.limit_for(scope), self.limits_now()
+        limit, limits, address = self.limit_for(scope), self.limits_now(), self.address_of(scope)
         for k, v in scope.get("headers") or []:
             if k == b"content-length":
                 try:
@@ -203,17 +209,22 @@ class BodyLimitMiddleware:
                 refused = (413, "too_large")
             else:
                 more = max(0, received - limits.max_small_bytes) - held
-                if more and self.inflight + more > limits.inflight_bytes:
+                if more and (self.inflight + more > limits.inflight_bytes
+                             or self.per_address[address] + more > limits.inflight_address_bytes):
                     refused = (503, "server_full")
-                else:
+                elif more:
                     held += more
                     self.inflight += more
+                    self.per_address[address] += more
             return {"type": "http.disconnect"} if refused else message
 
         try:
             await self.app(scope, receive_wrapper, send_wrapper)
         finally:
             self.inflight -= held
+            self.per_address[address] -= held
+            if self.per_address[address] <= 0:
+                del self.per_address[address]
 
     @staticmethod
     async def _reject(send, status: int, detail: str):

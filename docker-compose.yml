@@ -3,6 +3,10 @@ services:
     build: .
     restart: always
     read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 200
+    mem_limit: 2g
     tmpfs:
       - /tmp
     ports:

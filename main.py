@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field
 from size_limits import BodyLimitMiddleware, Limits, Mailboxes, admit_message, prune_expired
 
 from arrivals import Arrivals, Busy
-from calls import CallRelay
+from calls import CallRelay, caller
 from auth import Authenticator, AuthResult, is_full, short_form
 from passes import HEADER as PASS_HEADER, INVITE, INVITE_MAX_BYTES, INVITE_MAX_WAITING, PASS, PassChecker
 
@@ -51,7 +51,7 @@ def _body_limit(scope) -> int:
     return limits.max_small_bytes
 
 
-app.add_middleware(BodyLimitMiddleware, limit_for=_body_limit, limits_now=lambda: limits)
+app.add_middleware(BodyLimitMiddleware, limit_for=_body_limit, limits_now=lambda: limits, address_of=caller)
 
 
 def _raw_path(scope) -> str:
@@ -165,8 +165,8 @@ class ArrivedRequest(BaseModel):
 @app.get("/api/v1/version", response_model=VersionResponse)
 def get_latest_version():
     return {
-        "latestVersionCode": 47,
-        "latestVersionName": "2.14.0",
+        "latestVersionCode": 48,
+        "latestVersionName": "2.14.1",
         "updateUrl": "https://devteck.de",
         "forceUpdate": True
     }

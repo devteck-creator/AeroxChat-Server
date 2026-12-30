@@ -69,12 +69,14 @@ docker compose exec tor cat /var/lib/tor/aerox/hostname
 | `AEROX_QUEUE_TOTAL_BYTES` | 512 MB | alle Warteschlangen zusammen |
 | `AEROX_QUEUE_TOTAL_MESSAGES` | 100000 | alle wartenden Nachrichten zusammen |
 | `AEROX_INFLIGHT_BYTES` | 256 MB | laufende große Uploads zusammen |
+| `AEROX_INFLIGHT_ADDRESS_BYTES` | 96 MB | davon höchstens so viel von einem Anschluss, alles über Tor zählt zusammen als einer. Muss über `AEROX_MAX_MESSAGE_BYTES` liegen |
 | `AEROX_QUEUE_TTL_SECONDS` | 7 Tage | so lange wartet eine Nachricht höchstens |
 | `AEROX_WS_MAX_TEXT` | 4096 | Text, den ein Client über den WebSocket schicken darf |
+| `AEROX_ONION_PEER` | `10.231.77.3` | feste Adresse des Containers `tor` aus `docker-compose.yml`. Was von dort kommt, zählt als Tor, egal was in seinen Kopfzeilen steht |
 
 ## Bekannte Grenzen
 
-- Schlüssel kann sich jeder beliebig viele erzeugen. Große Medien lassen sich deshalb mit wenigen Anfragen aufhalten, die App versucht es dann später erneut. Für kleine Nachrichten bleibt Platz frei. Ihn für Empfänger zu füllen, die gerade nicht verbunden sind, braucht Tausende Anfragen.
+- Schlüssel kann sich jeder beliebig viele erzeugen. Ein einzelner Anschluss kann große Medien anderer nicht mehr aufhalten. Mit mehreren Anschlüssen geht es weiterhin, und über Tor reicht einer, um große Medien anderer über Tor aufzuhalten. Die App versucht es dann später erneut. Für kleine Nachrichten bleibt Platz frei. Ihn für Empfänger zu füllen, die gerade nicht verbunden sind, braucht Tausende Anfragen.
 - Gegen reine Masse (DDoS) schützt der Server nicht selbst.
 - Der Code wurde bisher nicht von unabhängiger Stelle geprüft.
 

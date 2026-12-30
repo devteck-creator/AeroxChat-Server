@@ -9,6 +9,7 @@ Alles liegt nur im RAM und nur solange die Verbindung steht. Es wird nichts prot
 """
 import asyncio
 import ipaddress
+import os
 import time
 from collections import Counter
 from typing import Dict, List, Optional
@@ -28,6 +29,10 @@ MAX_PER_ADDRESS = 24      # auch mehrere Handys hinter einem Anschluss
 RATE_PER_SECOND = 40.0    # die App schickt knapp 17 Pakete je Sekunde
 BURST = 800.0             # nach einem Aussetzer kommt der Rueckstand auf einmal
 
+# Der Container mit dem Onion-Dienst, siehe docker-compose.yml. Von dort kommt alles ohne Caddy, also ohne echte Absenderadresse.
+ONION_PEER = os.environ.get("AEROX_ONION_PEER") or "10.231.77.3"
+ONION = "onion"
+
 
 class Peer:
     def __init__(self, ws, role: int):
@@ -46,6 +51,15 @@ def client_address(headers) -> Optional[str]:
     return raw if ip.version == 4 else str(ipaddress.ip_network((ip, 64), strict=False))
 
 
+def caller(scope) -> Optional[str]:
+    """Von wo eine Verbindung kommt: ein Anschluss oder ONION fuer alles ueber Tor zusammen. Dort sind Host und X-Forwarded-For frei
+    erfunden, zaehlen darf nur die Gegenstelle."""
+    peer = (scope.get("client") or ("",))[0]
+    if peer == ONION_PEER:
+        return ONION
+    return client_address({k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope.get("headers") or []})
+
+
 class CallRelay:
     def __init__(self):
         self.count = 0
@@ -54,8 +68,8 @@ class CallRelay:
 
     async def serve(self, ws) -> None:
         # Ueber den Onion-Dienst gibt es diesen Weg nicht: Wer Tor hat, telefoniert ohne den Server.
-        address = client_address(ws.headers)
-        if (ws.headers.get("host") or "").split(":")[0].endswith(".onion") or self.count >= MAX_CONNECTIONS \
+        address = caller(ws.scope)
+        if address == ONION or (ws.headers.get("host") or "").split(":")[0].endswith(".onion") or self.count >= MAX_CONNECTIONS \
                 or (address and self.per_address[address] >= MAX_PER_ADDRESS):
             await ws.close(code=1013)
             return

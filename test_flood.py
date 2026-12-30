@@ -160,6 +160,35 @@ def test_half_finished_uploads_cannot_use_all_memory():
     asyncio.run(run())
 
 
+def test_one_address_cannot_use_all_the_room():
+    async def run():
+        lim = Limits(max_small_bytes=100, inflight_bytes=9000, inflight_address_bytes=4000)
+        who = ["a"]
+        mw = BodyLimitMiddleware(reader, limit_for=lambda s: 10_000, limits_now=lambda: lim, address_of=lambda s: who[0])
+
+        async def send(address, size):
+            who[0] = address
+            t, got = upload(mw, [(b"x" * size, True, 0), (b"", False, 0)])
+            await t
+            return got[0]["status"]
+
+        stuck = upload(mw, [(b"x" * 2500, True, 0)])[0]
+        await asyncio.sleep(0.01)
+        assert await send("a", 2500) == 503
+        assert await send("a", 100) == 200  # Kleines geht immer
+        assert await send("a", 1500) == 200  # was noch Platz hat, auch
+        assert await send("b", 2500) == 200
+        stuck.cancel()
+        await asyncio.gather(stuck, return_exceptions=True)
+        assert mw.inflight == 0 and not mw.per_address
+        assert await send("a", 2500) == 200
+    asyncio.run(run())
+
+
+def test_one_address_may_always_send_one_full_message():
+    assert Limits().max_message_bytes < Limits().inflight_address_bytes < Limits().inflight_bytes
+
+
 @pytest.mark.parametrize("idle,total,chunks", [
     (0.05, 10, [(b"x" * 500, True, 0)]),                      # bleibt stehen
     (10, 0.1, [(b"x" * 10, True, 0.03) for _ in range(50)]),  # troepfelt
