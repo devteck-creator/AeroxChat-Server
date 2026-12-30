@@ -11,6 +11,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from size_limits import BodyLimitMiddleware, Limits, Mailboxes, admit_message, prune_expired
 
+from arrivals import Arrivals, Busy
 from calls import CallRelay
 from auth import Authenticator, AuthResult, is_full, short_form
 from passes import HEADER as PASS_HEADER, INVITE, INVITE_MAX_BYTES, INVITE_MAX_WAITING, PASS, PassChecker
@@ -26,6 +27,9 @@ passes = PassChecker()
 
 # Anrufe ueber den Server, siehe calls.py
 call_relay = CallRelay()
+
+# Sofortige Empfangsbestaetigung, siehe arrivals.py
+arrivals = Arrivals()
 
 # Groessenlimits (Werte per Umgebungsvariable aenderbar, siehe size_limits.py)
 limits = Limits.from_env()
@@ -154,11 +158,15 @@ class DeliverRequest(BaseModel):
     messageId: str = Field(pattern=r"^[0-9a-f]{32}$")
 
 
+class ArrivedRequest(BaseModel):
+    messageId: str = Field(pattern=r"^[0-9a-f]{32}$")
+
+
 @app.get("/api/v1/version", response_model=VersionResponse)
 def get_latest_version():
     return {
-        "latestVersionCode": 46,
-        "latestVersionName": "2.13.0",
+        "latestVersionCode": 47,
+        "latestVersionName": "2.14.0",
         "updateUrl": "https://devteck.de",
         "forceUpdate": True
     }
@@ -229,8 +237,22 @@ async def deliver_message(msg: DeliverRequest, request: Request):
             raise HTTPException(status_code=422, detail="format")
         if sum(1 for m in queued if m.get("invite") and m["messageId"] != msg.messageId) >= INVITE_MAX_WAITING:
             raise HTTPException(status_code=429, detail="queue_full")
+    else:
+        # Vor dem Zustellen, sonst waere der Empfaenger schneller. Nie bei Einladungen: Fremde sollen nicht erfahren, ob er da ist.
+        arrivals.expect(msg.messageId, allowed.full)
     await enqueue(allowed.full, payload)
     return {"status": "success"}
+
+
+@app.post("/api/v1/arrived")
+async def wait_arrived(msg: ArrivedRequest):
+    """Wartet, bis der Empfaenger die Nachricht gespeichert hat. Ohne Anmeldung: Die Nummer kennt nur, wer sie gesendet hat."""
+    try:
+        return {"proof": await arrivals.wait(msg.messageId)}
+    except KeyError:
+        raise HTTPException(status_code=404, detail="unknown")
+    except Busy:
+        raise HTTPException(status_code=429, detail="busy")
 
 
 def portion(queue: List[dict], small: bool) -> List[dict]:
@@ -341,5 +363,7 @@ async def websocket_endpoint(websocket: WebSocket, trivor_id: str):
                 manager.disconnect(box, websocket)
                 await websocket.close(code=1009)
                 return
+            if res.may_use(trivor_id):
+                arrivals.report(box, text)
     except WebSocketDisconnect:
         manager.disconnect(box, websocket)

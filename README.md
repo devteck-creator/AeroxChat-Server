@@ -11,6 +11,7 @@ Der Server hinter [AeroxChat](https://github.com/devteck-creator/AeroxChat), ein
 | Inhalt von Nachrichten und Anrufen | nein, Ende-zu-Ende-verschlüsselt |
 | Empfänger, Zeitpunkt und ungefähre Größe | ja |
 | Absender | nur bei Kontaktanfragen an eine eingetippte ID und bei sehr alten App-Versionen, sonst nicht ([Beschreibung](https://github.com/devteck-creator/AeroxChat/blob/main/docs/sealed-sender.md)) |
+| Zweiter Haken (ab App 2.14.0) | dass eine Nachricht angekommen ist und wie lange die anonyme Verbindung des Absenders darauf wartet, nicht wer er ist. Fälschen kann der Server die Bestätigung nicht |
 | IP-Adresse beim Senden | nein, solange die App über Tor sendet (ab Werk an) |
 | IP-Adresse beim Empfangen | ja, außer „Über Tor empfangen“ ist in der App eingeschaltet |
 | Anrufe | ab Werk nur das verschlüsselte Klingeln. Mit „Anrufe über den Server“ auch IP-Adressen, Zeitpunkt und Dauer ([Beschreibung](https://github.com/devteck-creator/AeroxChat/blob/main/docs/calls.md)) |
@@ -24,6 +25,7 @@ Gespeichert wird nur im Arbeitsspeicher: wartende Nachrichten bis zum Abholen (h
 | `main.py` | Endpunkte, Warteschlangen, WebSocket |
 | `auth.py` | Anmeldung per Signatur je Anfrage ([Beschreibung](https://github.com/devteck-creator/AeroxChat/blob/main/docs/server-auth-spec.md)) |
 | `passes.py` | Zustellausweise für Nachrichten ohne Absenderangabe |
+| `arrivals.py` | reicht dem wartenden Absender sofort weiter, dass seine Nachricht angekommen ist |
 | `size_limits.py` | Größenlimits und Schutz vor Verstopfen |
 | `calls.py` | reicht verschlüsselte Anruf-Pakete durch |
 | `tor/` | Onion-Dienst für das Senden und Empfangen über Tor |
