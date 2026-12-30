@@ -7,7 +7,7 @@ import pytest
 import auth as auth_module
 import main
 import size_limits
-from size_limits import BodyLimitMiddleware, Limits, Mailboxes, admit_message, msg_size, prune_expired
+from size_limits import BodyLimitMiddleware, Limits, Mailboxes, admit_message, make_room, msg_size, prune_expired
 from test_auth import HOST, Identity, msg, post, setup  # noqa: F401  (setup ist eine Fixture)
 
 KB, MB = 1024, 1024 * 1024
@@ -85,12 +85,13 @@ def test_running_totals_stay_right():
         k = str(rnd.randrange(20))
         what = rnd.randrange(5)
         if what < 3:
-            q[k] = [m for m in q.get(k, []) if rnd.random() < 0.9] + [{**item(rnd.randrange(50)), "timestamp": i}]
+            q[k] = [m for m in q.get(k, []) if rnd.random() < 0.9] + [{**item(rnd.choice((rnd.randrange(50), 64 * KB, 64 * KB + 1))), "timestamp": i}]
         elif what == 3:
             q.pop(k, [])
         else:
             prune_expired(q, i, 1 if rnd.random() < 0.1 else 0, only=k)
         assert q.bytes == sum(msg_size(m) for v in q.values() for m in v)
+        assert q.big == sum(msg_size(m) for v in q.values() for m in v if msg_size(m) > size_limits.SMALL_BYTES)
         assert q.count == sum(len(v) for v in q.values())
 
 
@@ -101,6 +102,129 @@ def test_text_arrives_while_a_stranger_floods(setup):
     assert codes == [200] * 4 + [503] * 2
     assert post(c, a, "/api/v1/messages", msg(a, b, "hallo")).status_code == 200
     assert main.offline_messages.bytes == sum(msg_size(m) for v in main.offline_messages.values() for m in v)
+
+
+# ---- Platz fuer verbundene Empfaenger
+
+NOW = 10 * 24 * 3600 * 1000
+MINUTE = 60 * 1000
+
+
+def put(q, box, size, lim, connected=(), now=NOW, mid=""):
+    """Wie main.enqueue: True, wenn die Nachricht einen Platz bekommen hat."""
+    others = q.get(box, [])
+    reason = admit_message(q, box, size, lim, others, online=box in connected)
+    if reason and not (reason == "server_full" and make_room(q, box, size, lim, others, connected, now)):
+        return False
+    q[box] = others + [{"encryptedData": "x" * size, "timestamp": now, "messageId": mid}]
+    return True
+
+
+def flood(q, lim, connected=(), now=NOW, sizes=(72 * MB, 20 * MB, 4 * MB, 1 * MB, 100 * KB), limit=10_000):
+    """Fuellt mit immer neuen Empfaengern. [connected]: Der Angreifer verbindet sie alle."""
+    n = 0
+    for size in sizes:
+        while n < limit and admit_message(q, f"evil{n}", size, lim, online=bool(connected)) is None:
+            q[f"evil{n}"] = [{"encryptedData": "x" * size, "timestamp": now, "messageId": ""}]
+            n += 1
+    return {f"evil{i}" for i in range(n)}
+
+
+def test_photo_reaches_connected_friend_while_strangers_fill_everything():
+    lim, q = Limits(), Mailboxes()
+    flood(q, lim)
+    assert not put(q, "freund", 2 * MB, lim)
+    for size in (200 * KB, 6 * MB, 72 * MB):
+        assert put(q, "freund", size, lim, {"freund"})
+        q.pop("freund")
+
+
+def test_photo_reaches_connected_friend_even_after_a_flood_of_small_ones():
+    lim, q = Limits(), Mailboxes()
+    flood(q, lim, sizes=(64 * KB, KB))
+    before = q.count
+    assert q.big == 0 and q.bytes * 16 > lim.queue_total_bytes * 14
+    for i in range(5):
+        # Auch wenn aeltere liegen bleiben: Sie weichen, Kleines nicht.
+        assert put(q, "freund", 72 * MB, lim, {"freund"}, NOW + i)
+        q["weg"] = q.pop("freund")
+    assert q.count == before + 1
+
+
+def test_strangers_that_are_connected_lose_their_room_after_minutes():
+    lim, q = Limits(), Mailboxes()
+    evil = flood(q, lim, {"evil"})
+    con = evil | {"freund"}
+    assert not put(q, "freund", 6 * MB, lim, con, NOW + 2 * MINUTE)
+    assert put(q, "freund", 6 * MB, lim, con, NOW + 3 * MINUTE)
+
+
+def test_text_is_not_affected_by_the_extra_room():
+    lim, q = Limits(), Mailboxes()
+    flood(q, lim, {"evil"})
+    assert q.bytes > lim.queue_total_bytes
+    assert fill(q, lim, 60 * KB) >= 1500  # so viel wie ohne den Zusatz
+    assert admit_message(q, "freund", 11 * KB, lim, online=True) is None
+
+
+def test_small_messages_never_give_way():
+    lim, q = Limits(), Mailboxes()
+    flood(q, lim, sizes=(64 * KB, KB), now=0)  # Kleines, schon lange da, niemand verbunden
+    con = {"freund", "x", "y"}
+    assert put(q, "x", 72 * MB, lim, con) and put(q, "y", 72 * MB, lim, con)
+    before = q.count, q.bytes
+    assert not put(q, "freund", 72 * MB, lim, con)
+    assert not put(q, "weg", 72 * MB, lim, con)
+    assert (q.count, q.bytes) == before
+
+
+def test_offline_recipient_displaces_only_what_is_a_day_old():
+    lim, q = Limits(), Mailboxes()
+    flood(q, lim)
+    assert not put(q, "freund", 6 * MB, lim, now=NOW + 23 * 60 * MINUTE)
+    assert put(q, "freund", 6 * MB, lim, now=NOW + 24 * 60 * MINUTE)
+
+
+def test_nothing_is_dropped_if_it_does_not_help():
+    lim, q = Limits(), Mailboxes()
+    con = flood(q, lim, {"evil"}) | {"freund"}
+    q["alt"] = [{"encryptedData": "x" * 100 * KB, "timestamp": 0, "messageId": ""}]
+    before = q.bytes, q.count
+    assert not put(q, "freund", 72 * MB, lim, con)
+    assert (q.bytes, q.count) == before
+
+
+def test_the_limit_holds_whatever_happens():
+    rnd, lim, q = random.Random(2), Limits(queue_total_bytes=16 * MB, queue_transit_bytes=5 * MB), Mailboxes()
+    now = NOW
+    for _ in range(4000):
+        now += rnd.randrange(30_000)
+        con = {str(i) for i in range(40) if rnd.random() < 0.5}
+        put(q, str(rnd.randrange(40)), rnd.choice((3 * KB, 60 * KB, 100 * KB, MB, 3 * MB)), lim, con, now)
+        if rnd.random() < 0.05:
+            q.pop(str(rnd.randrange(40)), [])
+        # Dazu kommt hoechstens das Viertel fuer Kleines, wenn der Zusatz schon voll ist.
+        assert q.big <= 21 * MB and q.bytes <= 25 * MB
+        assert q.bytes - q.big <= 16 * MB
+        assert q.bytes == sum(msg_size(m) for v in q.values() for m in v)
+
+
+def test_extra_room_fits_one_full_message():
+    assert Limits().max_message_bytes < Limits().queue_transit_bytes
+
+
+def test_big_message_reaches_connected_phone_over_the_api(setup):
+    c = setup("enforce"); a, b, evil = Identity(), Identity(), Identity()
+    main.limits = Limits(max_message_bytes=8 * MB, queue_max_bytes=16 * MB, queue_total_bytes=16 * MB, queue_transit_bytes=4 * MB)
+    codes = [post(c, evil, "/api/v1/messages", msg(evil, Identity(), "x" * 3 * MB)).status_code for _ in range(6)]
+    assert codes == [200] * 4 + [503] * 2
+    assert post(c, a, "/api/v1/messages", msg(a, b, "x" * 3 * MB)).status_code == 503
+    path = f"/ws/{b.id}"
+    with c.websocket_connect(path, headers=b.headers("GET", path, "", b"")) as ws:
+        assert ws.receive_json()["status"] == "connected"
+        for _ in range(3):
+            assert post(c, a, "/api/v1/messages", msg(a, b, "x" * 3 * MB)).status_code == 200
+            assert len(ws.receive_json()["encryptedData"]) == 3 * MB
 
 
 # ---- laufende Uploads
@@ -187,6 +311,79 @@ def test_one_address_cannot_use_all_the_room():
 
 def test_one_address_may_always_send_one_full_message():
     assert Limits().max_message_bytes < Limits().inflight_address_bytes < Limits().inflight_bytes
+
+
+def test_stalled_uploads_give_way(monkeypatch):
+    monkeypatch.setattr(size_limits, "SPEED_SECONDS", 0.2)
+    monkeypatch.setattr(size_limits, "SLOW_BYTES_PER_SECOND", 1000)
+
+    async def run():
+        lim = Limits(max_small_bytes=100, inflight_bytes=5000, inflight_tor_bytes=5000)
+        mw = BodyLimitMiddleware(reader, limit_for=lambda s: 10_000, limits_now=lambda: lim, address_of=lambda s: size_limits.TOR)
+        stuck = [upload(mw, [(b"x" * 2500, True, 0)]) for _ in range(2)]
+        await asyncio.sleep(0.05)
+        t, got = upload(mw, [(b"x" * 2500, False, 0)])
+        await t
+        assert got[0]["status"] == 503  # laufen noch nicht lange genug
+        await asyncio.sleep(0.25)
+        t, got = upload(mw, [(b"x" * 2500, False, 0)])
+        await t
+        assert got[0]["status"] == 200
+        await asyncio.sleep(0.01)
+        done = [s for s in stuck if s[0].done()]
+        assert len(done) == 1 and done[0][1][0]["status"] == 503  # nur einer, und er hoert sofort auf
+        assert mw.inflight == 2400 == mw.per_address[size_limits.TOR]
+        for s, _ in stuck:
+            s.cancel()
+        await asyncio.gather(*(s for s, _ in stuck), return_exceptions=True)
+        assert mw.inflight == 0 and not mw.per_address and not mw.running
+    asyncio.run(run())
+
+
+def test_moving_uploads_never_give_way(monkeypatch):
+    monkeypatch.setattr(size_limits, "SPEED_SECONDS", 0.2)
+    monkeypatch.setattr(size_limits, "SLOW_BYTES_PER_SECOND", 1000)
+
+    async def run():
+        mw = middleware(inflight_bytes=5000)
+        moving = [upload(mw, [(b"x" * 1500, True, 0)] + [(b"x" * 100, True, 0.04) for _ in range(9)] + [(b"", False, 0)]) for _ in range(2)]
+        await asyncio.sleep(0.3)
+        t, got = upload(mw, [(b"x" * 4000, False, 0)])
+        await t
+        assert got[0]["status"] == 503
+        await asyncio.gather(*(m for m, _ in moving))
+        assert [g[0]["status"] for _, g in moving] == [200, 200] and mw.inflight == 0
+    asyncio.run(run())
+
+
+def test_stalled_upload_elsewhere_gives_way_only_if_all_room_is_gone(monkeypatch):
+    monkeypatch.setattr(size_limits, "SPEED_SECONDS", 0.1)
+
+    async def run():
+        lim = Limits(max_small_bytes=100, inflight_bytes=5000, inflight_address_bytes=3000)
+        who = ["a"]
+        mw = BodyLimitMiddleware(reader, limit_for=lambda s: 10_000, limits_now=lambda: lim, address_of=lambda s: who[0])
+        a = upload(mw, [(b"x" * 2600, True, 0)]); await asyncio.sleep(0)
+        who[0] = "b"
+        b = upload(mw, [(b"x" * 1600, True, 0)]); await asyncio.sleep(0.15)
+        t, got = upload(mw, [(b"x" * 1700, False, 0)])
+        await t
+        # b hat noch genug eigenen Platz, zusammen fehlen aber 600: der eigene stehende geht zuerst.
+        assert got[0]["status"] == 200
+        await asyncio.sleep(0.01)
+        assert b[0].done() and not a[0].done()
+        a[0].cancel()
+        await asyncio.gather(a[0], return_exceptions=True)
+        assert mw.inflight == 0 and not mw.per_address
+    asyncio.run(run())
+
+
+def test_tor_has_its_own_limit_and_the_same_name_as_in_calls():
+    import calls
+    lim = Limits()
+    assert calls.ONION == size_limits.TOR
+    assert lim.max_message_bytes < lim.inflight_tor_bytes < lim.inflight_bytes
+    assert lim.inflight_tor_bytes + lim.inflight_address_bytes <= lim.inflight_bytes  # ein Anschluss kann Tor nichts wegnehmen
 
 
 @pytest.mark.parametrize("idle,total,chunks", [

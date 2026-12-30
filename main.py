@@ -9,7 +9,7 @@ from typing import Dict, List, Optional
 from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
-from size_limits import BodyLimitMiddleware, Limits, Mailboxes, admit_message, prune_expired
+from size_limits import BodyLimitMiddleware, Limits, Mailboxes, admit_message, make_room, prune_expired
 
 from arrivals import Arrivals, Busy
 from calls import CallRelay, caller
@@ -284,8 +284,10 @@ async def enqueue(recipient_id: str, message_payload: dict) -> None:
     queued = offline_messages.get(recipient_id, [])
     others = [m for m in queued if not (message_payload["messageId"] and m["messageId"] == message_payload["messageId"]
                                         and m["senderId"] == message_payload["senderId"])]
-    reason = admit_message(offline_messages, recipient_id, len(message_payload["encryptedData"]), limits, others,
-                           online=recipient_id in manager.active_connections)
+    size, connected = len(message_payload["encryptedData"]), manager.active_connections
+    reason = admit_message(offline_messages, recipient_id, size, limits, others, online=recipient_id in connected)
+    if reason == "server_full" and make_room(offline_messages, recipient_id, size, limits, others, connected, int(now * 1000)):
+        reason = None
     if reason:
         raise HTTPException(status_code=503 if reason == "server_full" else 429, detail=reason)
 

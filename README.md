@@ -67,16 +67,21 @@ docker compose exec tor cat /var/lib/tor/aerox/hostname
 | `AEROX_QUEUE_MAX_MESSAGES` | 500 | wartende Nachrichten je Empfänger |
 | `AEROX_QUEUE_MAX_BYTES` | 160 MB | wartende Daten je Empfänger |
 | `AEROX_QUEUE_TOTAL_BYTES` | 512 MB | alle Warteschlangen zusammen |
+| `AEROX_QUEUE_TRANSIT_BYTES` | 160 MB | zusätzlich nur für große Nachrichten an Empfänger, die gerade verbunden sind. Muss über `AEROX_MAX_MESSAGE_BYTES` liegen |
 | `AEROX_QUEUE_TOTAL_MESSAGES` | 100000 | alle wartenden Nachrichten zusammen |
 | `AEROX_INFLIGHT_BYTES` | 256 MB | laufende große Uploads zusammen |
-| `AEROX_INFLIGHT_ADDRESS_BYTES` | 96 MB | davon höchstens so viel von einem Anschluss, alles über Tor zählt zusammen als einer. Muss über `AEROX_MAX_MESSAGE_BYTES` liegen |
+| `AEROX_INFLIGHT_ADDRESS_BYTES` | 96 MB | davon höchstens so viel von einem Anschluss. Muss über `AEROX_MAX_MESSAGE_BYTES` liegen |
+| `AEROX_INFLIGHT_TOR_BYTES` | 160 MB | davon höchstens so viel über Tor, alle zusammen. Muss über `AEROX_MAX_MESSAGE_BYTES` liegen |
 | `AEROX_QUEUE_TTL_SECONDS` | 7 Tage | so lange wartet eine Nachricht höchstens |
 | `AEROX_WS_MAX_TEXT` | 4096 | Text, den ein Client über den WebSocket schicken darf |
 | `AEROX_ONION_PEER` | `10.231.77.3` | feste Adresse des Containers `tor` aus `docker-compose.yml`. Was von dort kommt, zählt als Tor, egal was in seinen Kopfzeilen steht |
 
 ## Bekannte Grenzen
 
-- Schlüssel kann sich jeder beliebig viele erzeugen. Große Medien lassen sich deshalb mit wenigen großen Nachrichten an erfundene Empfänger aufhalten, bis diese abgelaufen sind (höchstens 7 Tage) oder der Server neu startet. `AEROX_INFLIGHT_ADDRESS_BYTES` begrenzt nur laufende Uploads, nicht was danach wartet. Alles über Tor zählt dabei als ein Anschluss, dort kann also schon einer mit laufenden Uploads große Medien anderer aufhalten. Die App versucht es dann später erneut. Für kleine Nachrichten bleibt Platz frei. Ihn für Empfänger zu füllen, die gerade nicht verbunden sind, braucht Tausende Anfragen.
+- Schlüssel kann sich jeder beliebig viele erzeugen, deshalb kann ein Fremder den Platz füllen. Große Nachrichten (über 64 KB) an verbundene Empfänger kommen trotzdem an: Für sie gibt es eigenen Platz, und andere große, die nur herumliegen, weichen. Stören lässt sich das nur, solange jemand dauernd viele Daten nachschickt.
+- Für Empfänger, die nicht verbunden sind, lässt sich der Platz weiterhin füllen. Große Nachrichten an sie warten dann bis zu einem Tag. Füllt jemand alles mit Tausenden kleinen Nachrichten, trifft es auch Text, bis zu 7 Tage lang. Die App versucht es in dieser Zeit 24 Stunden lang erneut.
+- Muss eine große Nachricht weichen, sendet die App des Absenders sie später noch einmal, solange der Empfänger sie nicht bestätigt hat (höchstens 7 Tage). Für neue Profilbilder gilt das nicht.
+- Sind zu viele große Uploads zugleich unterwegs, weichen nur solche, die fast stehen. Wer über Tor ständig Daten nachschiebt, kann große Uploads anderer über Tor weiterhin aufhalten.
 - Gegen reine Masse (DDoS) schützt der Server nicht selbst.
 - Der Code wurde bisher nicht von unabhängiger Stelle geprüft.
 
