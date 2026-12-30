@@ -32,11 +32,14 @@ Gespeichert wird nur im Arbeitsspeicher: wartende Nachrichten bis zum Abholen (h
 
 ```
 python -m venv venv
-venv/bin/pip install -r requirements.txt httpx pytest
+venv/bin/pip install -r requirements.txt
+venv/bin/pip install httpx pytest
 venv/bin/python -m pytest -q
 ```
 
 Unter Windows heißt der Ordner `venv\Scripts` statt `venv/bin`.
+
+`requirements.txt` nennt jedes Paket mit fester Version und Prüfsumme, auch die indirekten. Andere Dateien installiert pip nicht.
 
 ## Selbst betreiben
 
@@ -49,6 +52,7 @@ docker compose exec tor cat /var/lib/tor/aerox/hostname
 ```
 
 - Der Proxy muss den Pfad unverändert weitergeben und `X-Forwarded-For` selbst setzen. Er sollte keine Kopfzeilen protokollieren: Wer einen Zustellausweis kennt, kann dem Empfänger Nachrichten ins Postfach legen (lesen oder fälschen kann er nichts).
+- Startest du den Server ohne das `Dockerfile`, setze `UVICORN_WS_PING_INTERVAL=0`. Neuere uvicorn-Versionen trennen sonst Handys, die nicht rechtzeitig auf Pings antworten.
 - Der geheime Schlüssel der Onion-Adresse liegt im Volume `onion`. `docker compose down -v` löscht ihn.
 
 | Variable | Standard | Bedeutung |
