@@ -1,0 +1,11 @@
+.git
+.env
+venv
+**/__pycache__
+.pytest_cache
+test_*.py
+interop_vector.json
+README.md
+LICENSE
+docker-compose*.yml
+tor

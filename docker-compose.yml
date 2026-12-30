@@ -1,0 +1,46 @@
+services:
+  relay:
+    build: .
+    restart: always
+    read_only: true
+    tmpfs:
+      - /tmp
+    ports:
+      # Nur lokal. Davor gehoert ein Reverse-Proxy mit TLS, siehe README.
+      - "127.0.0.1:8001:8000"
+    environment:
+      # Der Name, unter dem die App den Server erreicht. Er steht in jeder Unterschrift.
+      - AEROX_PUBLIC_HOST=${AEROX_PUBLIC_HOST:?bitte in .env setzen}
+    command: uvicorn main:app --host 0.0.0.0 --port 8000 --log-level critical --no-access-log
+    logging:
+      driver: "none"
+    networks:
+      default:
+      onion:
+        ipv4_address: 10.231.77.2
+
+  tor:
+    build: ./tor
+    restart: always
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs:
+      - /tmp
+    volumes:
+      # Enthaelt den geheimen Schluessel der Onion-Adresse. Geht er verloren, aendert sich die Adresse.
+      - onion:/var/lib/tor
+    networks:
+      onion:
+        ipv4_address: 10.231.77.3
+    logging:
+      driver: "none"
+
+networks:
+  onion:
+    ipam:
+      config:
+        - subnet: 10.231.77.0/24
+
+volumes:
+  onion:
